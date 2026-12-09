@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Copies the linkurious-entity-resolution database from the Bitnami MariaDB (<release>-mariadb) to the MariaDB run
-# by the mariadb-operator (<release>-mariadb-op), both deployed by the chart (mariadbOperator.enabled=true).
+# by the mariadb-operator (<release>-mariadb-op), both deployed by the chart (mariadbManagedByOperator.enabled=true).
 #
 # The migration is done with entity-resolution stopped (replicaCount: 0), so that nothing writes to either
 # database during the copy. Replicas are changed through the values in git, not with kubectl scale: Argo CD
@@ -15,12 +15,12 @@
 #            app.kubernetes.io/instance=<release>, with a linkurious-entity-resolution container)
 #   -b       Bitnami MariaDB statefulset (default: the statefulset of the release with a mariadb container)
 #   -m       MariaDB resource of the mariadb-operator (default: derived from the entity-resolution statefulset, whose
-#            name is the chart fullname: <fullname truncated to 41 chars>-mariadb-op, as in the chart)
+#            name is the chart fullname: <fullname, shortened with a hash past 41 chars>-mariadb-op, as in the chart)
 #   check    show both databases (version, tables, row counts, users) and entity-resolution, changes nothing
 #   copy     rehearsal, entity-resolution keeps running on the Bitnami database: consistent snapshot, but writes
 #            made after it are not copied (row count differences are only reported)
 #   migrate  final copy, entity-resolution must be stopped (replicaCount: 0, no pod left): copy the data, compare
-#            row counts, and check that entity-resolution stayed stopped. Then set mariadbOperator.primary: true
+#            row counts, and check that entity-resolution stayed stopped. Then set mariadbManagedByOperator.primary: true
 #            and replicaCount: 1 to restart it on the new database.
 #
 # The destination database is dropped and recreated by copy and migrate. Both refuse to run unless the
@@ -93,10 +93,17 @@ src_pod="${src_sts}-0"
 src_service="${src_sts}"
 if [[ -z "${dst_name}" ]]; then
   # The entity-resolution statefulset is named after the chart fullname: same as
-  # linkurious-entity-resolution.mariadbOperator.fullname (trunc 41 | trimSuffix "-", then "-mariadb-op"), so that
-  # the StatefulSet created by the operator is at most 52 characters (its controller-revision-hash label must fit in 63)
-  dst_name="${er_sts:0:41}"
-  dst_name="${dst_name%-}-mariadb-op"
+  # linkurious-entity-resolution.mariadbManagedByOperator.fullname, so that the StatefulSet created by the operator is
+  # at most 52 characters (its controller-revision-hash label must fit in 63). A fullname longer than 41 characters
+  # becomes its first 32 characters (without a trailing "-"), "-" and the first 8 characters of its sha256, so that
+  # two releases sharing their first 41 characters do not get the same name.
+  dst_name="${er_sts}"
+  if (( ${#dst_name} > 41 )); then
+    dst_hash="$(printf '%s' "${er_sts}" | { sha256sum 2>/dev/null || shasum -a 256; })" || die "cannot hash ${er_sts}"
+    dst_name="${er_sts:0:32}"
+    dst_name="${dst_name%-}-${dst_hash:0:8}"
+  fi
+  dst_name="${dst_name}-mariadb-op"
 fi
 dst_pod="${dst_name}-0"
 [[ "${src_pod}" != "${dst_pod}" ]] \
@@ -169,13 +176,13 @@ targets() {
 }
 
 # Fails unless the statefulset template positively targets the Bitnami database: entity-resolution is not
-# configured to use the destination, and will restart on Bitnami until mariadbOperator.primary is set
+# configured to use the destination, and will restart on Bitnami until mariadbManagedByOperator.primary is set
 ensure_template_on_source() {
   local target
   target="$(er_db_target)" || die "cannot read statefulset ${er_sts}"
   log "entity-resolution database (template, host|port|name): ${target}"
   targets "${target}" "${src_service}" \
-    || die "the statefulset template does not target the Bitnami database ${src_service}:3306/${database} (${target}): refusing to drop ${database} on ${dst_pod}. If it uses ${dst_name}, set mariadbOperator.primary=false first."
+    || die "the statefulset template does not target the Bitnami database ${src_service}:3306/${database} (${target}): refusing to drop ${database} on ${dst_pod}. If it uses ${dst_name}, set mariadbManagedByOperator.primary=false first."
 }
 
 # Fails unless every running pod positively targets the Bitnami database (copy: entity-resolution keeps running)
@@ -217,10 +224,23 @@ ensure_service_routes_to() {
     || die "service ${svc} does not route to ${pod} only (endpoints: $(echo "${pods:-none}" | tr '\n' ' '))"
 }
 
+# Fails unless the MariaDB resource belongs to the release (label linkurious-entity-resolution/release, set by the
+# chart), also when it is given with -m: its database must never be dropped for another release
+ensure_destination_owned() {
+  local owner
+  owner="$(kubectl -n "${namespace}" get "mariadb/${dst_name}" \
+    -o jsonpath='{.metadata.labels.linkurious-entity-resolution/release}')" \
+    || die "MariaDB ${dst_name} not found in ${namespace}"
+  [[ "${owner}" == "${release}" ]] \
+    || die "MariaDB ${dst_name} does not belong to release ${release} (label linkurious-entity-resolution/release: ${owner:-unset}): refusing to use it"
+  log "MariaDB ${dst_name} belongs to release ${release}"
+}
+
 preflight() {
   log "context: $(kubectl config current-context), namespace: ${namespace}"
   log "entity-resolution: statefulset ${er_sts}, source: ${src_pod} (Bitnami), destination: ${dst_pod} (mariadb-operator), database: ${database}"
   kubectl -n "${namespace}" get pod "${src_pod}" >/dev/null || die "source pod ${src_pod} not found"
+  ensure_destination_owned
   kubectl -n "${namespace}" wait --for=condition=Ready "mariadb/${dst_name}" --timeout=10s >/dev/null \
     || die "MariaDB ${dst_name} is not Ready (kubectl -n ${namespace} describe mariadb ${dst_name})"
   # The pods the script reads from and writes to must be the ones behind the hosts entity-resolution uses
@@ -413,7 +433,7 @@ case "${command}" in
     Next: set mariadbManagedByOperator.primary: true and replicaCount: 1 (in the same change) and let Argo CD sync.
     entity-resolution then starts on ${dst_name}. Check it with:
       $0 -n ${namespace} -r ${release} check
-    Rollback: set mariadbOperator.primary: false (${src_pod} is unchanged; writes made on ${dst_name} are lost).
+    Rollback: set mariadbManagedByOperator.primary: false (${src_pod} is unchanged; writes made on ${dst_name} are lost).
 EOF
     ;;
   *)

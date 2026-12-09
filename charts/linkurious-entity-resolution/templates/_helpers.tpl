@@ -53,14 +53,21 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{/*
 Name of the MariaDB run by the mariadb-operator (MariaDB resource, StatefulSet and Service).
 It differs from the Bitnami one ("<fullname>-mariadb") so that both can run side by side during the migration.
-The fullname is truncated to 41 characters, so that the name is at most 52 characters (41 + 11): the StatefulSet
+The fullname is shortened to 41 characters, so that the name is at most 52 characters (41 + 11): the StatefulSet
 created by the operator gets this name, and Kubernetes adds the label controller-revision-hash "<name>-<hash up to
 10 chars>" to its pods, which must fit in 63 characters. The other names derived by the operator then fit too:
 Service "<name>-internal" (61), "<name>-secondary" (62) and, with metrics, "<name>-metrics" (60), also used as the
 instance label of the exporter selectors.
+A fullname longer than 41 characters is not just truncated, which would give the same name to two releases of a
+namespace sharing their first 41 characters: it becomes its first 32 characters (without a trailing "-"), "-" and the
+first 8 characters of its sha256. scripts/migrate-mariadb-to-operator.sh derives the name the same way.
 */}}
 {{- define "linkurious-entity-resolution.mariadbManagedByOperator.fullname" -}}
-{{- printf "%s-mariadb-op" (include "linkurious-entity-resolution.fullname" . | trunc 41 | trimSuffix "-") }}
+{{- $fullname := include "linkurious-entity-resolution.fullname" . }}
+{{- if gt (len $fullname) 41 }}
+{{- $fullname = printf "%s-%s" ($fullname | trunc 32 | trimSuffix "-") ($fullname | sha256sum | trunc 8) }}
+{{- end }}
+{{- printf "%s-mariadb-op" $fullname }}
 {{- end }}
 
 {{/*
@@ -82,11 +89,14 @@ app.kubernetes.io/instance: {{ include "linkurious-entity-resolution.mariadbMana
 {{- end }}
 
 {{/*
-Common labels of the mariadb-operator resources
+Common labels of the mariadb-operator resources. app.kubernetes.io/instance is the MariaDB name, so the release is
+carried by linkurious-entity-resolution/release: scripts/migrate-mariadb-to-operator.sh checks it before dropping the
+destination database.
 */}}
 {{- define "linkurious-entity-resolution.labelsMariadbOperator" -}}
 helm.sh/chart: {{ include "linkurious-entity-resolution.chart" . }}
 {{ include "linkurious-entity-resolution.selectorLabelsMariadbOperator" . }}
+linkurious-entity-resolution/release: {{ .Release.Name }}
 {{- if .Chart.AppVersion }}
 app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 {{- end }}
