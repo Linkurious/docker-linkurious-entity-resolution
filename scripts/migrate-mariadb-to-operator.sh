@@ -126,13 +126,66 @@ confirm() {
 # --- entity-resolution and its database target ---
 
 # jsonpath of the database target of a pod spec: SENZING_DATABASE_HOST|SENZING_DATABASE_PORT|SENZING_DATABASE_NAME
-# (only plain values: a target set through envFrom or valueFrom reads as empty, and is never recognized)
+# (only plain values: a target set through envFrom or valueFrom reads as empty, and is never recognized).
+# It only reads .value: it is trusted only once ensure_db_env_literal has checked that each variable is a single
+# literal entry (a later duplicate, set through valueFrom, would otherwise be the effective one and go unseen).
 db_target_jsonpath() {
   local spec="$1" v out=""
   for v in HOST PORT NAME; do
     out+="${out:+|}{${spec}.containers[?(@.name==\"${er_container}\")].env[?(@.name==\"SENZING_DATABASE_${v}\")].value}"
   done
   echo "${out}"
+}
+
+# go-template printing "<owner>|<env name>|value or valueFrom" for each env entry of the entity-resolution container
+# of a pod spec (<spec>, relative to the current object), <owner> being a go-template expression
+env_entries_template() {
+  local spec="$1" owner="$2"
+  printf '%s\n' "{{range ${spec}.containers}}{{if eq .name \"${er_container}\"}}{{range .env}}${owner}|{{.name}}|{{if .valueFrom}}valueFrom{{else}}value{{end}}{{\"\\n\"}}{{end}}{{end}}{{end}}"
+}
+
+# Env entries of the entity-resolution container in the statefulset template ("template|<name>|<kind>")
+er_template_env() {
+  kubectl -n "${namespace}" get statefulset "${er_sts}" \
+    -o go-template="$(env_entries_template .spec.template.spec template)"
+}
+
+# Env entries of the entity-resolution container in the pods of the statefulset ("<pod>|<name>|<kind>")
+er_pods_env() {
+  local selector
+  selector="$(er_selector)" || return 1
+  # shellcheck disable=SC2016
+  kubectl -n "${namespace}" get pods -l "${selector}" \
+    -o go-template="{{range .items}}{{\$p := .metadata.name}}$(env_entries_template .spec '{{$p}}'){{end}}"
+}
+
+# ensure_db_env_literal <entries> <owner>...: fails unless, for each owner, SENZING_DATABASE_HOST, _PORT and _NAME are
+# each set by exactly one env entry, with a literal value. Kubernetes uses the last of duplicate entries, and the chart
+# appends .Values.env after the generated ones: a duplicate, or a value read from a Secret or ConfigMap, could be the
+# effective target while the plain value seen by the script is another one. envFrom cannot override an env entry.
+ensure_db_env_literal() {
+  local entries="$1" owner v count literal bad=""
+  shift
+  for owner in "$@"; do
+    for v in HOST PORT NAME; do
+      count="$(grep -c "^${owner}|SENZING_DATABASE_${v}|" <<< "${entries}" || true)"
+      literal="$(grep -c "^${owner}|SENZING_DATABASE_${v}|value$" <<< "${entries}" || true)"
+      if [[ "${count}" != 1 || "${literal}" != 1 ]]; then
+        bad+=$'\n'"  ${owner}: SENZING_DATABASE_${v} is set by ${count} env entries, ${literal} with a literal value (exactly one literal entry required)"
+      fi
+    done
+  done
+  [[ -z "${bad}" ]] || die "the database target of entity-resolution cannot be trusted, refusing to drop ${database} on ${dst_pod}:${bad}"
+}
+
+# Selector of the pods of the entity-resolution statefulset (k=v,k=v)
+er_selector() {
+  local selector
+  # shellcheck disable=SC2016
+  selector="$(kubectl -n "${namespace}" get statefulset "${er_sts}" \
+    -o go-template='{{range $k, $v := .spec.selector.matchLabels}}{{$k}}={{$v}},{{end}}')"
+  [[ -n "${selector}" ]] || { log "statefulset ${er_sts} has no selector"; return 1; }
+  echo "${selector%,}"
 }
 
 # Database target of the statefulset template: host|port|name
@@ -144,11 +197,8 @@ er_db_target() {
 # name|deletionTimestamp|SENZING_DATABASE_HOST|SENZING_DATABASE_PORT|SENZING_DATABASE_NAME
 er_pods() {
   local selector
-  # shellcheck disable=SC2016
-  selector="$(kubectl -n "${namespace}" get statefulset "${er_sts}" \
-    -o go-template='{{range $k, $v := .spec.selector.matchLabels}}{{$k}}={{$v}},{{end}}')"
-  [[ -n "${selector}" ]] || { log "statefulset ${er_sts} has no selector"; return 1; }
-  kubectl -n "${namespace}" get pods -l "${selector%,}" \
+  selector="$(er_selector)" || return 1
+  kubectl -n "${namespace}" get pods -l "${selector}" \
     -o jsonpath="{range .items[*]}{.metadata.name}|{.metadata.deletionTimestamp}|$(db_target_jsonpath .spec){\"\\n\"}{end}"
 }
 
@@ -178,7 +228,9 @@ targets() {
 # Fails unless the statefulset template positively targets the Bitnami database: entity-resolution is not
 # configured to use the destination, and will restart on Bitnami until mariadbManagedByOperator.primary is set
 ensure_template_on_source() {
-  local target
+  local target entries
+  entries="$(er_template_env)" || die "cannot read statefulset ${er_sts}"
+  ensure_db_env_literal "${entries}" template
   target="$(er_db_target)" || die "cannot read statefulset ${er_sts}"
   log "entity-resolution database (template, host|port|name): ${target}"
   targets "${target}" "${src_service}" \
@@ -187,8 +239,11 @@ ensure_template_on_source() {
 
 # Fails unless every running pod positively targets the Bitnami database (copy: entity-resolution keeps running)
 ensure_pods_on_source() {
-  local pods name deleting target bad=""
+  local pods name deleting target entries bad=""
   pods="$(er_pods)" || die "cannot list the pods of ${er_sts}"
+  entries="$(er_pods_env)" || die "cannot list the pods of ${er_sts}"
+  # shellcheck disable=SC2046 # pod names have no spaces
+  [[ -z "${pods}" ]] || ensure_db_env_literal "${entries}" $(cut -d'|' -f1 <<< "${pods}")
   while IFS='|' read -r name deleting target; do
     [[ -n "${name}" ]] || continue
     log "pod ${name}: database ${target}${deleting:+, terminating}"
