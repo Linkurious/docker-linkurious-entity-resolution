@@ -14,7 +14,7 @@ metadata:
   {{- end }}
   labels:
     {{- include "linkurious-entity-resolution.labels" . | nindent 4 }}
-    {{- with .Values.metrics.serviceMonitor.additionalLabels }}
+    {{- with mergeOverwrite (dict) (.Values.metrics.serviceMonitor.additionalLabels | default dict) (.Values.metrics.serviceMonitor.labels | default dict) }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
 spec:
