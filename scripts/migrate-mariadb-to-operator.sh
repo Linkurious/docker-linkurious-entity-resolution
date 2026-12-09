@@ -410,7 +410,7 @@ case "${command}" in
     ensure_no_client_on_source
     cat >&2 <<EOF
 ==> migration done: ${dst_pod} has the same data as ${src_pod}, entity-resolution is still stopped.
-    Next: set mariadbOperator.primary: true and replicaCount: 1 (in the same change) and let Argo CD sync.
+    Next: set mariadbManagedByOperator.primary: true and replicaCount: 1 (in the same change) and let Argo CD sync.
     entity-resolution then starts on ${dst_name}. Check it with:
       $0 -n ${namespace} -r ${release} check
     Rollback: set mariadbOperator.primary: false (${src_pod} is unchanged; writes made on ${dst_name} are lost).
