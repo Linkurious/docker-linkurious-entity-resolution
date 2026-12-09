@@ -1,11 +1,11 @@
-{{- if .Values.mariadbOperator.enabled }}
-{{- $op := .Values.mariadbOperator }}
-{{- $secret := include "linkurious-entity-resolution.mariadbOperator.secretName" . }}
+{{- if .Values.mariadbManagedByOperator.enabled }}
+{{- $op := .Values.mariadbManagedByOperator }}
+{{- $secret := include "linkurious-entity-resolution.mariadbManagedByOperator.secretName" . }}
 apiVersion: k8s.mariadb.com/v1alpha1
 kind: MariaDB
 metadata:
-  # The operator exposes a Service with the same name, used as SENZING_DATABASE_HOST once mariadbOperator.primary is true.
-  name: {{ include "linkurious-entity-resolution.mariadbOperator.fullname" . }}
+  # The operator exposes a Service with the same name, used as SENZING_DATABASE_HOST once mariadbManagedByOperator.primary is true.
+  name: {{ include "linkurious-entity-resolution.mariadbManagedByOperator.fullname" . }}
   namespace: "{{ .Release.Namespace }}"
   labels:
     {{- include "linkurious-entity-resolution.labelsMariadbOperator" . | nindent 4 }}

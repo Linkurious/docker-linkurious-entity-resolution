@@ -203,7 +203,7 @@ mariadb:
     database: linkurious
     # -- Existing secret with the keys mariadb-root-password, mariadb-password and mariadb-replication-password.
     # If empty, the Bitnami chart generates "<fullname>-mariadb", which is deleted with it: set an existing secret
-    # here and in mariadbOperator.auth.existingSecret before migrating to the mariadb-operator.
+    # here and in mariadbManagedByOperator.auth.existingSecret before migrating to the mariadb-operator.
     existingSecret: ""
 
   primary:
@@ -224,7 +224,7 @@ mariadb:
 ##   4. primary: true and replicaCount: 1 -> linkurious-entity-resolution restarts on this database
 ##   5. once validated, the Bitnami database is disabled (`mariadb.enabled: false`)
 ## ref: https://github.com/mariadb-operator/mariadb-operator/blob/main/docs/api_reference.md
-mariadbOperator:
+mariadbManagedByOperator:
   # -- Create a MariaDB resource, run by the mariadb-operator
   enabled: false
   # -- Connect linkurious-entity-resolution to this database instead of the Bitnami one

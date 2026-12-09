@@ -1,8 +1,8 @@
-{{- if and .Values.mariadbOperator.enabled .Values.networkPolicies.create }}
+{{- if and .Values.mariadbManagedByOperator.enabled .Values.networkPolicies.create }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: {{ include "linkurious-entity-resolution.mariadbOperator.fullname" . }}
+  name: {{ include "linkurious-entity-resolution.mariadbManagedByOperator.fullname" . }}
   namespace: "{{ .Release.Namespace }}"
   labels:
     {{- include "linkurious-entity-resolution.labelsMariadbOperator" . | nindent 4 }}
@@ -24,13 +24,13 @@ spec:
     - from:
         - namespaceSelector:
             matchLabels:
-              kubernetes.io/metadata.name: {{ .Values.mariadbOperator.operatorNamespace }}
+              kubernetes.io/metadata.name: {{ .Values.mariadbManagedByOperator.operatorNamespace }}
           podSelector:
             matchLabels:
               app.kubernetes.io/name: mariadb-operator
       ports:
         - port: 3306
-    {{- if .Values.mariadbOperator.metrics.enabled }}
+    {{- if .Values.mariadbManagedByOperator.metrics.enabled }}
     # mysqld-exporter (separate pod, unlike the Bitnami sidecar)
     - from:
         - podSelector:
@@ -39,14 +39,14 @@ spec:
       ports:
         - port: 3306
     {{- end }}
-{{- if .Values.mariadbOperator.metrics.enabled }}
+{{- if .Values.mariadbManagedByOperator.metrics.enabled }}
 ---
 # Egress of the mysqld-exporter to the database. Its ingress (Prometheus scraping port 9104) is left to the
 # namespace policies (default-network-policy in k8s-dev allows Prometheus from the monitoring namespace).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: {{ include "linkurious-entity-resolution.mariadbOperator.fullname" . }}-metrics
+  name: {{ include "linkurious-entity-resolution.mariadbManagedByOperator.fullname" . }}-metrics
   namespace: "{{ .Release.Namespace }}"
   labels:
     {{- include "linkurious-entity-resolution.labelsMariadbOperator" . | nindent 4 }}

@@ -15,7 +15,7 @@ Reasonable defaults are provided.
 ## Migration to the mariadb-operator
 
 The Bitnami MariaDB (`mariadb` values, `<release>-mariadb`) is being replaced by a MariaDB run by the
-[mariadb-operator](https://github.com/mariadb-operator/mariadb-operator) (`mariadbOperator` values,
+[mariadb-operator](https://github.com/mariadb-operator/mariadb-operator) (`mariadbManagedByOperator` values,
 `<release>-mariadb-op`). The operator is cluster-wide and deployed from k8s-dev. Both databases run side by side
 until the new one is validated:
 
@@ -24,24 +24,24 @@ until the new one is validated:
    Copy the current Bitnami credentials into that secret first: changing the secret reference does not rotate
    credentials in an initialized database. Set **both** values, before enabling the operator, to the same secret:
    `mariadb.auth.existingSecret` makes entity-resolution and the Bitnami database use it, and
-   `mariadbOperator.auth.existingSecret` keeps the new database on it once `mariadb` values are cleaned up
+   `mariadbManagedByOperator.auth.existingSecret` keeps the new database on it once `mariadb` values are cleaned up
    (it defaults to `mariadb.auth.existingSecret`; rendering fails if both are empty):
    ```yaml
    mariadb:
      auth:
        existingSecret: my-mariadb-secret
-   mariadbOperator:
+   mariadbManagedByOperator:
      auth:
        existingSecret: my-mariadb-secret
    ```
    In k8s-dev, this secret is a SealedSecret (`<release>-mariadb` in preprod).
 1. Before creating the destination, measure the source database's data and indexes and set
-   `mariadbOperator.persistence.size` with room for MariaDB overhead and growth (the default is only `1Gi`).
-   Then set `mariadbOperator.enabled: true`, `primary: false`: an empty database is created next to the Bitnami one,
+   `mariadbManagedByOperator.persistence.size` with room for MariaDB overhead and growth (the default is only `1Gi`).
+   Then set `mariadbManagedByOperator.enabled: true`, `primary: false`: an empty database is created next to the Bitnami one,
    with the same secret. Entity-resolution still uses the Bitnami database.
-   To keep the metrics of the Bitnami database (`mariadb.metrics`), also set `mariadbOperator.metrics.enabled: true`:
+   To keep the metrics of the Bitnami database (`mariadb.metrics`), also set `mariadbManagedByOperator.metrics.enabled: true`:
    the operator deploys a mysqld-exporter (`<release>-mariadb-op-metrics`) with its own user, and a ServiceMonitor
-   labeled `release: kube-prometheus-stack` (`mariadbOperator.metrics.serviceMonitor.prometheusRelease`).
+   labeled `release: kube-prometheus-stack` (`mariadbManagedByOperator.metrics.serviceMonitor.prometheusRelease`).
 2. Rehearsal (optional): copy the data while entity-resolution keeps running, and compare row counts (differences
    are only reported, entity-resolution keeps writing):
    ```sh
@@ -64,13 +64,13 @@ until the new one is validated:
    included: only the connections of the Bitnami metrics sidecar (identified by their client port) are ignored, so
    close any client before running it. The dump holds a global read lock on the source (`--lock-all-tables`), then the
    script compares row counts and checks again that entity-resolution stayed stopped and no client connected.
-5. Restart entity-resolution on the new database: set `mariadbOperator.primary: true` **and** `replicaCount: 1` in
+5. Restart entity-resolution on the new database: set `mariadbManagedByOperator.primary: true` **and** `replicaCount: 1` in
    the same change, and let Argo CD sync. Do not set `primary: true` before step 4 is done: entity-resolution would
-   start on an incomplete copy. Once switched, it connects with the `mariadbOperator.auth.username` user
+   start on an incomplete copy. Once switched, it connects with the `mariadbManagedByOperator.auth.username` user
    (ALL PRIVILEGES on the database) instead of root. Check it with `check`.
    Rollback: set `primary` back to `false`. The Bitnami database is unchanged, data written on the new one is lost.
 6. Once validated, set `mariadb.enabled: false`. Argo CD does not delete the PVC of the Bitnami database,
    it can be removed by hand afterwards. The existing secret of step 0 is kept, the new database still uses it: keep
-   `mariadbOperator.auth.existingSecret` set.
+   `mariadbManagedByOperator.auth.existingSecret` set.
 
 Only the application database is copied. `check` lists the users that only exist on the Bitnami database.
