@@ -337,9 +337,12 @@ copy_data() {
   destination_database="$(kubectl -n "${namespace}" get "mariadb/${dst_name}" -o jsonpath='{.spec.database}')"
   [[ "${destination_database}" == "${database}" ]] \
     || die "destination database is ${destination_database:-<unset>}, not ${database}: refusing to copy"
-  read -r charset collation < <(sql "${src_pod}" \
-    "SELECT default_character_set_name, default_collation_name FROM information_schema.schemata WHERE schema_name='${database}'")
-  [[ -n "${charset}" ]] || die "database ${database} not found on ${src_pod}"
+  local source_schema
+  source_schema="$(sql "${src_pod}" \
+    "SELECT default_character_set_name, default_collation_name FROM information_schema.schemata WHERE schema_name='${database}'")" \
+    || die "cannot read database ${database} on ${src_pod}"
+  [[ -n "${source_schema}" ]] || die "database ${database} not found on ${src_pod}"
+  read -r charset collation <<< "${source_schema}"
   preflight
   ensure_template_on_source
   if [[ "${command}" == "migrate" ]]; then
