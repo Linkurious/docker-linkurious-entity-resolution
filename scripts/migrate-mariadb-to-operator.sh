@@ -352,6 +352,23 @@ verify() {
   fi
 }
 
+# Fails unless the destination server accepts the statements of the dump. --hex-blob writes binary values as 0x...
+# (2 characters per byte), and escaped text can double too: a row accepted by the source (at most its
+# max_allowed_packet) can produce an INSERT of up to twice that size, never split by the dump. The destination global
+# max_allowed_packet (the one new sessions get, as the restore client) must then be at least twice the source one,
+# plus 1 MiB for the statement itself. The dump and restore clients are given 1G (the maximum), so only the servers limit.
+ensure_packet_limits() {
+  local src_packet dst_packet required
+  src_packet="$(sql "${src_pod}" 'SELECT @@global.max_allowed_packet')" || die "cannot read max_allowed_packet on ${src_pod}"
+  dst_packet="$(sql "${dst_pod}" 'SELECT @@global.max_allowed_packet')" || die "cannot read max_allowed_packet on ${dst_pod}"
+  [[ "${src_packet}" =~ ^[0-9]+$ && "${dst_packet}" =~ ^[0-9]+$ ]] \
+    || die "unexpected max_allowed_packet (source: ${src_packet}, destination: ${dst_packet})"
+  required=$(( 2 * src_packet + 1024 * 1024 ))
+  log "max_allowed_packet: source $(( src_packet / 1024 / 1024 ))M, destination $(( dst_packet / 1024 / 1024 ))M (required: at least $(( required / 1024 / 1024 ))M)"
+  (( dst_packet >= required )) \
+    || die "max_allowed_packet of ${dst_pod} ($(( dst_packet / 1024 / 1024 ))M) is below twice the source one plus 1M ($(( required / 1024 / 1024 ))M): the hex encoded dump may not be restored. Raise it in mariadbManagedByOperator.myCnf first, nothing was dropped"
+}
+
 copy_data() {
   local charset collation destination_database
   destination_database="$(kubectl -n "${namespace}" get "mariadb/${dst_name}" -o jsonpath='{.spec.database}')"
@@ -372,6 +389,7 @@ copy_data() {
     ensure_pods_on_source
   fi
   ensure_no_session_on_destination
+  ensure_packet_limits
   log "dropping and recreating database ${database} (${charset}/${collation}) on ${dst_pod}"
   sql "${dst_pod}" "DROP DATABASE IF EXISTS \`${database}\`; CREATE DATABASE \`${database}\` CHARACTER SET ${charset} COLLATE ${collation}"
   # copy: consistent snapshot, entity-resolution keeps writing. migrate: global read lock held for the whole dump,
@@ -382,10 +400,10 @@ copy_data() {
   # shellcheck disable=SC2016
   kubectl -n "${namespace}" exec "${src_pod}" -c mariadb -- sh -c \
     "${remote_auth}"' exec "$(command -v mariadb-dump || command -v mysqldump)" -uroot \
-       "$2" --routines --triggers --events --hex-blob --default-character-set=utf8mb4 "$1"' \
+       "$2" --routines --triggers --events --hex-blob --default-character-set=utf8mb4 --max-allowed-packet=1G "$1"' \
     sh "${database}" "${consistency}" \
   | kubectl -n "${namespace}" exec -i "${dst_pod}" -c mariadb -- sh -c \
-    "${remote_auth}"' exec "$(command -v mariadb || command -v mysql)" -uroot "$1"' sh "${database}"
+    "${remote_auth}"' exec "$(command -v mariadb || command -v mysql)" -uroot --max-allowed-packet=1G "$1"' sh "${database}"
   # Grants are not tied to the database: the ones the operator gave to its user survive the drop/recreate
   log "grants on destination: $(sql "${dst_pod}" "SELECT CONCAT(grantee, ' ', privilege_type) FROM information_schema.schema_privileges WHERE table_schema='${database}'" | sort -u | tr '\n' ' ')"
 }
@@ -398,6 +416,7 @@ case "${command}" in
     log "pods (name|deletionTimestamp|host|port|name):"; er_pods >&2
     log "clients on the source:";      client_sessions "${src_pod}" >&2
     log "clients on the destination:"; client_sessions "${dst_pod}" >&2
+    ensure_packet_limits
     log "source row counts:";      row_counts "${src_pod}"
     log "destination row counts:"; row_counts "${dst_pod}"
     # Users are not copied: any user needed on the destination has to be declared as a User/Grant resource

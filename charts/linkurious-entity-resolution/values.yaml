@@ -272,13 +272,16 @@ mariadbManagedByOperator:
       prometheusRelease: kube-prometheus-stack
       interval: 30s
       scrapeTimeout: 10s
-  # -- my.cnf content, same settings as the Bitnami MariaDB (mariadb.primary.extraFlags and its defaults)
+  # -- my.cnf content, same settings as the Bitnami MariaDB (mariadb.primary.extraFlags and its defaults), except
+  # max_allowed_packet: 64M instead of 16M, because the migration dump (--hex-blob) writes binary values in hex, so a
+  # row accepted by the 16M source can produce an INSERT of up to twice its size. The migration script refuses to
+  # drop the destination database unless it is at least twice the source one plus 1 MiB.
   myCnf: |
     [mariadb]
     skip-name-resolve
     character-set-server=utf8mb3
     collation-server=utf8mb3_general_ci
-    max_allowed_packet=16M
+    max_allowed_packet=64M
     innodb_doublewrite=0
     innodb_file_per_table=1
     innodb_flush_log_at_trx_commit=0
