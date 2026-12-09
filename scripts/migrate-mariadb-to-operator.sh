@@ -99,6 +99,8 @@ if [[ -z "${dst_name}" ]]; then
   dst_name="${dst_name%-}-mariadb-op"
 fi
 dst_pod="${dst_name}-0"
+[[ "${src_pod}" != "${dst_pod}" ]] \
+  || die "source and destination resolve to the same pod (${src_pod}): check -b and -m"
 
 # sql <pod> <sql>: runs a statement as root in the mariadb container of the pod, prints tab separated rows
 sql() {
